@@ -4,8 +4,12 @@ import requests
 from conftest import make_settings
 
 from sci_hub_mcp.crossref import CrossrefItem
-from sci_hub_mcp.errors import AllMirrorsUnavailable, BlockedError, NotFoundError
-from sci_hub_mcp.models import Paper
+from sci_hub_mcp.errors import (
+    AllMirrorsUnavailable,
+    BlockedError,
+    NotFoundError,
+)
+from sci_hub_mcp.models import DownloadResult, Paper
 from sci_hub_mcp.service import Service
 
 
@@ -25,6 +29,12 @@ class StubClient:
     def download(self, pdf_url, output_path):
         self.downloads.append((pdf_url, output_path))
         return Path(output_path)
+
+    def download_result(self, pdf_url, output_path):
+        self.downloads.append((pdf_url, output_path))
+        return DownloadResult(
+            path=Path(output_path), url=pdf_url, mirror="a.test"
+        )
 
 
 class StubCrossref:
@@ -151,13 +161,24 @@ def test_keyword_respects_num_results():
     assert crossref.calls == [("search", "topic", 2)]
 
 
-def test_download_pdf_returns_path_string():
-    client = StubClient()
-    result = Service(make_settings(), client=client).download_pdf(
-        "http://a/x.pdf", "/tmp/x.pdf"
+def test_download_pdf_resolves_doi_and_returns_result():
+    client = StubClient(
+        papers={
+            "10.1000/x": Paper(
+                doi="10.1000/x", pdf_url="https://a.test/x.pdf", status="success"
+            )
+        }
     )
-    assert result == "/tmp/x.pdf"
-    assert client.downloads == [("http://a/x.pdf", "/tmp/x.pdf")]
+    result = Service(make_settings(), client=client).download_pdf(
+        "10.1000/x", "/tmp/x.pdf"
+    )
+    assert result["ok"] is True
+    assert result["path"] == "/tmp/x.pdf"
+    assert result["pdf_url"] == "https://a.test/x.pdf"
+    assert result["mirror"] == "a.test"
+    assert result["input"] == "10.1000/x"
+    assert client.calls == ["10.1000/x"]
+    assert client.downloads == [("https://a.test/x.pdf", "/tmp/x.pdf")]
 
 
 def test_get_metadata_mirrors_search_by_doi():

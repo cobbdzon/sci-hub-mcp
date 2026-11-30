@@ -9,9 +9,11 @@ import requests
 from .client import SciHubClient
 from .config import Settings
 from .crossref import CrossrefClient
+from .downloads import parse_download_input
 from .errors import (
     AllMirrorsUnavailable,
     BlockedError,
+    DownloadError,
     RetryableError,
     SciHubError,
 )
@@ -120,8 +122,30 @@ class Service:
             papers.append(paper)
         return [paper.to_dict() for paper in papers]
 
-    def download_pdf(self, pdf_url: str, output_path: str) -> str:
-        return str(self.client.download(pdf_url, output_path))
+    def download_pdf(self, pdf_url: str, output_path: str) -> dict[str, object]:
+        target = parse_download_input(pdf_url)
+        if target.kind == "doi":
+            resolved = self.search_by_doi(target.value)
+            if resolved["status"] != "success" or not resolved["pdf_url"]:
+                raise DownloadError(
+                    f"could not resolve {target.value}: "
+                    f"{resolved['status']}: {resolved['error']}",
+                    stage="resolve",
+                    status=resolved["status"],
+                )
+            resolved_url = resolved["pdf_url"]
+        else:
+            resolved_url = target.value
+
+        result = self.client.download_result(resolved_url, output_path)
+        return {
+            "ok": True,
+            "path": str(result.path),
+            "pdf_url": result.url,
+            "mirror": result.mirror,
+            "input": pdf_url,
+            "message": f"PDF successfully downloaded to {result.path}",
+        }
 
 
 _service: Service | None = None
@@ -150,5 +174,5 @@ def get_paper_metadata(doi: str) -> dict[str, str]:
     return get_service().get_metadata(doi)
 
 
-def download_pdf(pdf_url: str, output_path: str) -> str:
+def download_pdf(pdf_url: str, output_path: str) -> dict[str, object]:
     return get_service().download_pdf(pdf_url, output_path)

@@ -1,8 +1,9 @@
-"""Stable result shape returned by every MCP tool."""
+"""Stable result shapes returned by the package."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass
@@ -35,3 +36,10 @@ class Paper:
     @classmethod
     def blocked(cls, identifier: str, error: str = "") -> Paper:
         return cls(doi=identifier, status="blocked", error=error)
+
+
+@dataclass(frozen=True)
+class DownloadResult:
+    path: Path
+    url: str
+    mirror: str

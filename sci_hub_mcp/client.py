@@ -23,7 +23,7 @@ from .errors import (
     RetryableError,
 )
 from .mirrors import MirrorManager
-from .models import Paper
+from .models import DownloadResult, Paper
 from .rate_limit import RateLimiter, retry_with_backoff
 from .scinet import parse_article
 
@@ -101,27 +101,95 @@ class SciHubClient:
             ) from last_error
 
     def download(self, pdf_url: str, output_path: str | Path) -> Path:
-        path = Path(output_path).expanduser()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path_part = urlparse(pdf_url).path
-        candidates = [pdf_url]
-        for mirror in self._manager.available():
-            candidate = f"{mirror}{path_part}"
-            if candidate not in candidates:
-                candidates.append(candidate)
+        return self.download_result(pdf_url, output_path).path
 
-        for candidate in candidates:
+    def download_result(
+        self, pdf_url: str, output_path: str | Path
+    ) -> DownloadResult:
+        path = Path(output_path).expanduser()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise DownloadError(
+                f"could not create {path.parent}: {exc}", stage="write"
+            ) from exc
+
+        attempts: list[dict[str, object]] = []
+        for candidate in self._download_candidates(pdf_url):
             try:
                 response = self._download_request(candidate)
-            except requests.RequestException:
+            except requests.RequestException as exc:
+                attempts.append(
+                    {"url": candidate, "error": f"{type(exc).__name__}: {exc}"}
+                )
                 continue
+            content_type = response.headers.get("Content-Type", "")
             if response.status_code not in (200, 206):
+                attempts.append(
+                    {
+                        "url": candidate,
+                        "status": response.status_code,
+                        "content_type": content_type,
+                    }
+                )
                 continue
             if not self._looks_like_pdf(response):
+                attempts.append(
+                    {
+                        "url": candidate,
+                        "status": response.status_code,
+                        "content_type": content_type,
+                        "error": "response is not a PDF",
+                    }
+                )
                 continue
-            path.write_bytes(response.content)
-            return path
-        raise DownloadError(f"could not download {pdf_url} to {path}")
+            try:
+                path.write_bytes(response.content)
+            except OSError as exc:
+                raise DownloadError(
+                    f"could not write {path}: {exc}",
+                    stage="write",
+                    attempts=attempts,
+                ) from exc
+            return DownloadResult(
+                path=path,
+                url=candidate,
+                mirror=urlparse(candidate).netloc,
+            )
+
+        message = f"could not download {pdf_url}; tried {len(attempts)} URL(s)"
+        if not self._manager.available():
+            message += "; all mirrors are cooling down"
+        raise DownloadError(message, stage="download", attempts=attempts)
+
+    def _download_candidates(self, pdf_url: str) -> list[str]:
+        parsed = urlparse(pdf_url)
+        path = parsed.path
+        if path and not path.startswith("/"):
+            path = "/" + path
+        paths = [path]
+        if "/storage/" in path:
+            paths.append(path.replace("/storage/", "/download/", 1))
+
+        candidates: list[str] = []
+        seen: set[str] = set()
+
+        def add(url: str) -> None:
+            if url not in seen:
+                seen.add(url)
+                candidates.append(url)
+
+        add(pdf_url)
+        for candidate_path in paths[1:]:
+            add(parsed._replace(path=candidate_path, fragment="").geturl())
+
+        if parsed.netloc.endswith("sci-net.xyz"):
+            return candidates
+
+        for mirror in self._manager.available():
+            for candidate_path in paths:
+                add(f"{mirror}{candidate_path}")
+        return candidates
 
     def _fetch_scinet(self, identifier: str) -> Paper | None:
         if not self._settings.scinet_enabled:
