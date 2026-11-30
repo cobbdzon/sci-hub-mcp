@@ -7,8 +7,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 DEFAULT_MIRRORS = (
-    "https://sci-hub.se",
+    "https://sci-hub.su",
     "https://sci-hub.st",
+    "https://sci-hub.red",
+    "https://sci-hub.box",
     "https://sci-hub.ru",
 )
 

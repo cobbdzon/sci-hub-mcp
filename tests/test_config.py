@@ -6,7 +6,13 @@ from sci_hub_mcp.config import Settings
 def test_defaults():
     settings = Settings.from_env({})
     assert settings == Settings()
-    assert len(settings.mirrors) == 3
+    assert settings.mirrors == (
+        "https://sci-hub.su",
+        "https://sci-hub.st",
+        "https://sci-hub.red",
+        "https://sci-hub.box",
+        "https://sci-hub.ru",
+    )
     assert settings.timeout == 30.0
     assert settings.max_retries == 2
     assert settings.verify_tls is False
