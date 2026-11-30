@@ -103,3 +103,20 @@ def test_year_fallback_and_missing_year():
     results = client.search("x")
     assert results[0].year == "2021"
     assert results[1].year == ""
+
+
+def test_lookup_doi_parses_item():
+    url = f"{CROSSREF_API}/10.1000/a"
+    client = make_client({url: FakeResponse(json_data={"message": ITEM_A})})
+    item = client.lookup_doi("10.1000/a")
+    assert item is not None
+    assert item.doi == "10.1000/a"
+    assert item.title == "Alpha study"
+    assert item.author == "Doe, Jane; Roe, Rick"
+    assert item.year == "2019"
+
+
+def test_lookup_doi_returns_none_for_unknown():
+    url = f"{CROSSREF_API}/10.1000/unknown"
+    client = make_client({url: FakeResponse(status_code=404)})
+    assert client.lookup_doi("10.1000/unknown") is None

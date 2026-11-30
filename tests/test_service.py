@@ -4,7 +4,7 @@ import requests
 from conftest import make_settings
 
 from sci_hub_mcp.crossref import CrossrefItem
-from sci_hub_mcp.errors import AllMirrorsUnavailable, NotFoundError
+from sci_hub_mcp.errors import AllMirrorsUnavailable, BlockedError, NotFoundError
 from sci_hub_mcp.models import Paper
 from sci_hub_mcp.service import Service
 
@@ -28,11 +28,18 @@ class StubClient:
 
 
 class StubCrossref:
-    def __init__(self, items=None, title_item=None, error=None):
+    def __init__(self, items=None, title_item=None, doi_item=None, error=None):
         self.items = items or []
         self.title_item = title_item
+        self.doi_item = doi_item
         self.error = error
         self.calls = []
+
+    def lookup_doi(self, doi):
+        self.calls.append(("doi", doi))
+        if self.error is not None:
+            raise self.error
+        return self.doi_item
 
     def lookup_title(self, title):
         self.calls.append(("title", title))
@@ -157,3 +164,33 @@ def test_get_metadata_mirrors_search_by_doi():
     client = StubClient(papers={"10.1/x": Paper(doi="10.1/x", title="T")})
     service = Service(make_settings(), client=client)
     assert service.get_metadata("10.1/x") == service.search_by_doi("10.1/x")
+
+
+def test_blocked_error_maps_to_blocked_status():
+    client = StubClient(error=BlockedError("ddos", mirror="a", kind="ddos-guard"))
+    result = Service(make_settings(), client=client).search_by_doi("10.1/x")
+    assert result["status"] == "blocked"
+    assert "ddos" in result["error"]
+
+
+def test_all_mirrors_unavailable_with_blocked_cause():
+    error = AllMirrorsUnavailable("no mirror")
+    error.__cause__ = BlockedError("ddos", mirror="a", kind="ddos-guard")
+    client = StubClient(error=error)
+    result = Service(make_settings(), client=client).search_by_doi("10.1/x")
+    assert result["status"] == "blocked"
+
+
+def test_get_metadata_falls_back_to_crossref():
+    client = StubClient(error=BlockedError("ddos", mirror="a", kind="ddos-guard"))
+    crossref = StubCrossref(
+        doi_item=CrossrefItem("10.1/x", "Real Title", "Doe, Jane", "2020")
+    )
+    result = Service(
+        make_settings(), crossref=crossref, client=client
+    ).get_metadata("10.1/x")
+    assert result["status"] == "metadata_only"
+    assert result["title"] == "Real Title"
+    assert result["author"] == "Doe, Jane"
+    assert result["year"] == "2020"
+    assert "ddos" in result["error"]
