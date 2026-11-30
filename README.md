@@ -2,147 +2,137 @@
 
 [![smithery badge](https://smithery.ai/badge/@JackKuo666/sci-hub-mcp-server)](https://smithery.ai/server/@JackKuo666/sci-hub-mcp-server)
 
-🔍 Enable AI assistants to search, access, and analyze academic papers through Sci-Hub using a simple MCP interface.
+An MCP server that lets AI assistants search academic papers by DOI, title or
+keyword, retrieve metadata and download PDFs through Sci-Hub. It tries several
+Sci-Hub mirrors in order, throttles requests and backs off automatically when a
+mirror rate-limits or fails.
 
-The Sci-Hub MCP Server provides a bridge between AI assistants and Sci-Hub's repository of academic literature through the Model Context Protocol (MCP). It allows AI models to search for scientific articles by DOI, title, or keywords, access their metadata, and download PDFs in a programmatic way.
+## Install
 
-## ✨ Core Features
-
-- 🔎 Paper Search by DOI: Find papers using their Digital Object Identifier ✅
-- 🔍 Paper Search by Title: Locate papers using their full or partial title ✅
-- 🔑 Paper Search by Keyword: Discover papers related to specific research areas ✅
-- 📊 Metadata Access: Retrieve detailed metadata for specific papers ✅
-- 📄 PDF Download: Download full-text PDF content when available ✅
-
-## 🚀 Quick Start
-
-### Prerequisites
-
-- Python 3.10+
-- FastMCP library
-
-### Installation
-
-1. Clone the repository:
-   ```
-   git clone https://github.com/JackKuo666/Sci-Hub-MCP-Server.git
-   cd Sci-Hub-MCP-Server
-   ```
-
-2. Install the required dependencies:
-   ```
-   pip install -r requirements.txt
-   ```
-
-## 📊 Usage
-
-Start the MCP server:
+`uv` is required. Python 3.10 is pinned in `.python-version` and uv installs it
+if needed.
 
 ```bash
-python sci_hub_server.py
+git clone https://github.com/JackKuo666/Sci-Hub-MCP-Server.git
+cd Sci-Hub-MCP-Server
+uv sync
 ```
 
-## Usage with Claude Desktop
+## Run
 
-Add this configuration to your `claude_desktop_config.json`:
+```bash
+uv run python -m sci_hub_mcp
+# or, after uv sync
+uv run sci-hub-mcp
+```
 
-(Mac OS)
+The server speaks MCP over stdio. Add it to your MCP client configuration:
 
 ```json
 {
   "mcpServers": {
     "scihub": {
-      "command": "python",
-      "args": ["-m", "sci_hub_server.py"]
-      }
-  }
-}
-```
-
-(Windows version):
-
-```json
-{
-  "mcpServers": {
-    "scihub": {
-      "command": "C:\\Users\\YOUR\\PATH\\miniconda3\\envs\\mcp_server\\python.exe",
+      "command": "uv",
       "args": [
-        "D:\\code\\YOUR\\PATH\\Sci-Hub-MCP-Server\\sci_hub_server.py"
-      ],
-      "env": {},
-      "disabled": false,
-      "autoApprove": []
+        "run",
+        "--directory",
+        "/absolute/path/to/sci-hub-mcp",
+        "python",
+        "-m",
+        "sci_hub_mcp"
+      ]
     }
   }
 }
 ```
 
-## 🛠 MCP Tools
+## Tools
 
-The Sci-Hub MCP Server provides the following tools:
+| Tool | Description |
+| --- | --- |
+| `search_scihub_by_doi(doi)` | Find a paper by DOI and return its metadata and PDF URL. |
+| `search_scihub_by_title(title)` | Resolve a title through CrossRef, then look up the paper by DOI. |
+| `search_scihub_by_keyword(keyword, num_results=10)` | Search CrossRef and return metadata-first results. |
+| `download_scihub_pdf(pdf_url, output_path)` | Download a PDF, retrying the same paper path on other mirrors. |
+| `get_paper_metadata(doi)` | Return the same metadata shape as the DOI search. |
 
-1. `search_scihub_by_doi`: Search for a paper on Sci-Hub using its DOI (Digital Object Identifier).
-2. `search_scihub_by_title`: Search for a paper on Sci-Hub using its title.
-3. `search_scihub_by_keyword`: Search for papers on Sci-Hub using a keyword.
-4. `download_scihub_pdf`: Download a paper PDF from Sci-Hub.
-5. `get_paper_metadata`: Get metadata information for a paper using its DOI.
+Every paper dictionary contains `doi`, `title`, `author`, `year`, `pdf_url`,
+`status` and `error`. `status` is one of:
 
-### Searching Papers by DOI
+- `success` — a PDF link was found and validated;
+- `metadata_only` — CrossRef metadata only; no PDF was fetched or available;
+- `not_found` — no DOI or no working mirror could be found.
 
-You can ask the AI assistant to search for papers using DOI:
+Keyword search returns CrossRef metadata for every result and fetches PDFs only
+for the first `SCI_HUB_KEYWORD_PDF_LIMIT` results, so a broad query cannot
+hammer the mirrors.
+
+## Mirrors and rate limiting
+
+Mirrors are tried in the order listed in `SCI_HUB_MIRRORS`. A transient failure
+(connection error, HTTP 429 or 5xx) is retried with exponential backoff; once
+the retries are exhausted the mirror is parked for `SCI_HUB_MIRROR_COOLDOWN`
+seconds, or for the duration of the server's `Retry-After` header, and the next
+mirror is tried. Permanent failures (404, CAPTCHA, non-PDF response) disable the
+mirror immediately.
+
+| Environment variable | Default | Meaning |
+| --- | --- | --- |
+| `SCI_HUB_MIRRORS` | `https://sci-hub.su,https://sci-hub.st,https://sci-hub.red,https://sci-hub.box,https://sci-hub.ru` | Ordered mirror list; a bare host gets `https://` added. |
+| `SCI_HUB_TIMEOUT` | `30.0` | Per-request timeout in seconds. |
+| `SCI_HUB_MAX_RETRIES` | `2` | Retries per mirror for transient errors. |
+| `SCI_HUB_BACKOFF_BASE` | `1.0` | Exponential backoff base in seconds. |
+| `SCI_HUB_BACKOFF_MAX` | `30.0` | Maximum backoff delay in seconds. |
+| `SCI_HUB_RATE_INTERVAL` | `1.0` | Minimum seconds between any two outbound requests. |
+| `SCI_HUB_PER_MIRROR_INTERVAL` | `2.0` | Minimum seconds between requests to the same mirror. |
+| `SCI_HUB_MIRROR_COOLDOWN` | `300.0` | Seconds a failed mirror is skipped. |
+| `SCI_HUB_VERIFY_TLS` | `false` | Set to `true` to verify mirror TLS certificates. |
+| `SCI_HUB_CROSSREF_TIMEOUT` | `20.0` | CrossRef request timeout in seconds. |
+| `SCI_HUB_CROSSREF_MAILTO` | empty | Contact address for the CrossRef polite pool. |
+| `SCI_HUB_KEYWORD_PDF_LIMIT` | `3` | Number of keyword results for which PDFs are fetched. |
+| `SCI_HUB_USER_AGENT` | Chrome-style UA | User-Agent sent with all requests. |
+
+Example:
+
+```bash
+SCI_HUB_MIRRORS="https://sci-hub.st,https://sci-hub.ru" \
+SCI_HUB_RATE_INTERVAL=2 \
+uv run python -m sci_hub_mcp
 ```
-Can you search Sci-Hub for the paper with DOI 10.1038/nature09492?
+
+## Development
+
+```bash
+uv run pytest -q
+uv run ruff check sci_hub_mcp tests
+uv add <package>      # add a dependency
+uv lock              # refresh uv.lock
 ```
 
-### Searching Papers by Title
+Tests use canned HTTP responses and a fake clock; they never touch the network.
+`requirements.txt` is not used — `pyproject.toml` and `uv.lock` are the only
+dependency sources.
 
-You can search for papers using their title:
-```
-Can you find the paper titled "Choosing Assessment Instruments for Posttraumatic Stress Disorder Screening and Outcome Research" on Sci-Hub?
-```
+## Project structure
 
-### Searching Papers by Keyword
-
-You can search for papers related to specific keywords:
 ```
-Can you search Sci-Hub for recent papers about artificial intelligence in medicine?
-```
-
-### Downloading Papers
-
-Once you have found a paper, you can download it:
-```
-Can you download the PDF for this paper to my_paper.pdf?
-```
-
-### Getting Paper Metadata
-
-You can request metadata for a paper using its DOI:
-```
-Can you show me the metadata for the paper with DOI 10.1038/nature09492?
+sci_hub_mcp/
+├── __init__.py      # version only
+├── __main__.py      # python -m sci_hub_mcp entrypoint
+├── config.py        # environment-driven settings
+├── errors.py        # exception hierarchy
+├── rate_limit.py    # throttling and exponential backoff
+├── mirrors.py       # mirror rotation, health and cooldown
+├── models.py        # stable Paper result shape
+├── crossref.py      # DOI and title lookups
+├── client.py        # Sci-Hub fetching and PDF download
+├── service.py       # high-level operations for the tools
+└── server.py        # FastMCP tool definitions
+tests/               # offline unit tests with fake HTTP and clock
 ```
 
-## 📁 Project Structure
+## Disclaimer
 
-- `sci_hub_server.py`: The main MCP server implementation using FastMCP
-- `sci_hub_search.py`: Contains the logic for searching Sci-Hub and retrieving paper information
-
-## 🔧 Dependencies
-
-- Python 3.10+
-- FastMCP
-- requests
-- bs4
-- scihub
-
-## 🤝 Contributing
-
-Contributions are welcome! Please feel free to submit a Pull Request.
-
-## 📄 License
-
-This project is licensed under the MIT License.
-
-## ⚠️ Disclaimer
-
-This tool is for research purposes only. Please respect copyright laws and use this tool responsibly. The authors do not endorse or encourage any copyright infringement.
+This tool is for research purposes only. Please respect copyright laws and use
+this tool responsibly. The authors do not endorse or encourage any copyright
+infringement.
