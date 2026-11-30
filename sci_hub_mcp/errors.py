@@ -46,4 +46,22 @@ class AllMirrorsUnavailable(SciHubError):
 
 
 class DownloadError(SciHubError):
-    """A PDF could not be written to disk from any candidate URL."""
+    """A PDF could not be downloaded, written, or resolved from the input.
+
+    stage: "input" | "resolve" | "download" | "write".
+    status: the resolver status when stage is "resolve".
+    attempts: one dict per download URL tried.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        stage: str = "download",
+        status: str = "",
+        attempts: list[dict] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.stage = stage
+        self.status = status
+        self.attempts = attempts or []
