@@ -98,27 +98,47 @@ async def search_scihub_by_keyword(
 
 
 @mcp.tool()
-async def download_scihub_pdf(pdf_url: str, output_path: str) -> str:
+async def download_scihub_pdf(pdf_url: str, output_path: str) -> dict[str, Any]:
     """
     Download a paper PDF from Sci-Hub.
 
     Args:
-        pdf_url (str): The URL of the PDF to download. This should be a direct link to the PDF file,
-                 typically obtained from a previous search result's 'pdf_url' field.
-        output_path (str): The file path where the downloaded PDF should be saved.
-                     Should include the filename with .pdf extension.
+        pdf_url (str): A DOI (e.g. "10.1038/nature09492"), a
+            https://doi.org/... URL, a Sci-Hub article URL, or a direct PDF
+            URL from a search result. A DOI is resolved through the same
+            Sci-Net and mirror path as search_scihub_by_doi.
+        output_path (str): The file path where the downloaded PDF should be
+            saved. Should include the filename with a .pdf extension.
 
     Returns:
-        str: A message indicating the download result.
+        Dict[str, Any]: On success, {"ok": True, "path": ..., "pdf_url": ...,
+        "mirror": ..., "input": ..., "message": ...}. On failure,
+        {"ok": False, "stage": "input" | "resolve" | "download" | "write" |
+        "unexpected", "error": ..., "status": ..., "attempts": [...],
+        "input": ..., "output_path": ...}.
     """
     logger.info("Attempting to download PDF from %s to %s", pdf_url, output_path)
     try:
-        result = await asyncio.to_thread(service.download_pdf, pdf_url, output_path)
-        return f"PDF successfully downloaded to {result}"
+        return await asyncio.to_thread(service.download_pdf, pdf_url, output_path)
     except DownloadError as exc:
-        return f"Failed to download PDF to {output_path}: {exc}"
+        return {
+            "ok": False,
+            "stage": exc.stage,
+            "error": str(exc),
+            "status": exc.status,
+            "attempts": exc.attempts,
+            "input": pdf_url,
+            "output_path": output_path,
+        }
     except Exception as exc:
-        return f"An error occurred while downloading PDF: {exc}"
+        logger.exception("Unexpected download failure")
+        return {
+            "ok": False,
+            "stage": "unexpected",
+            "error": f"{type(exc).__name__}: {exc}",
+            "input": pdf_url,
+            "output_path": output_path,
+        }
 
 
 @mcp.tool()
