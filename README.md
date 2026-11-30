@@ -1,7 +1,5 @@
 # Sci-Hub MCP Server
 
-[![smithery badge](https://smithery.ai/badge/@JackKuo666/sci-hub-mcp-server)](https://smithery.ai/server/@JackKuo666/sci-hub-mcp-server)
-
 An MCP server that lets AI assistants search academic papers by DOI, title or
 keyword, retrieve metadata and download PDFs through Sci-Hub. It tries several
 Sci-Hub mirrors in order, throttles requests and backs off automatically when a
