@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 import requests
 from conftest import make_settings
 
@@ -7,6 +8,7 @@ from sci_hub_mcp.crossref import CrossrefItem
 from sci_hub_mcp.errors import (
     AllMirrorsUnavailable,
     BlockedError,
+    DownloadError,
     NotFoundError,
 )
 from sci_hub_mcp.models import DownloadResult, Paper
@@ -215,3 +217,31 @@ def test_get_metadata_falls_back_to_crossref():
     assert result["author"] == "Doe, Jane"
     assert result["year"] == "2020"
     assert "ddos" in result["error"]
+
+
+def test_download_pdf_accepts_direct_pdf_url():
+    client = StubClient()
+    result = Service(make_settings(), client=client).download_pdf(
+        "https://a.test/x.pdf", "/tmp/x.pdf"
+    )
+    assert result["ok"] is True
+    assert client.calls == []
+    assert client.downloads == [("https://a.test/x.pdf", "/tmp/x.pdf")]
+
+
+def test_download_pdf_reports_resolve_failure():
+    client = StubClient(error=AllMirrorsUnavailable("no mirror"))
+    with pytest.raises(DownloadError) as info:
+        Service(make_settings(), client=client).download_pdf(
+            "10.1000/x", "/tmp/x.pdf"
+        )
+    assert info.value.stage == "resolve"
+    assert info.value.status == "not_found"
+
+
+def test_download_pdf_rejects_unknown_input():
+    with pytest.raises(DownloadError) as info:
+        Service(make_settings(), client=StubClient()).download_pdf(
+            "not a doi", "/tmp/x.pdf"
+        )
+    assert info.value.stage == "input"
