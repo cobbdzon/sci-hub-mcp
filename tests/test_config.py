@@ -7,11 +7,11 @@ def test_defaults():
     settings = Settings.from_env({})
     assert settings == Settings()
     assert settings.mirrors == (
-        "https://sci-hub.su",
-        "https://sci-hub.st",
-        "https://sci-hub.red",
-        "https://sci-hub.box",
         "https://sci-hub.ru",
+        "https://sci-hub.red",
+        "https://sci-hub.st",
+        "https://sci-hub.su",
+        "https://sci-hub.box",
     )
     assert settings.timeout == 30.0
     assert settings.max_retries == 2

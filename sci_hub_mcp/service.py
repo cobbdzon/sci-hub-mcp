@@ -9,7 +9,12 @@ import requests
 from .client import SciHubClient
 from .config import Settings
 from .crossref import CrossrefClient
-from .errors import RetryableError, SciHubError
+from .errors import (
+    AllMirrorsUnavailable,
+    BlockedError,
+    RetryableError,
+    SciHubError,
+)
 from .models import Paper
 
 logger = logging.getLogger(__name__)
@@ -30,6 +35,14 @@ class Service:
     def search_by_doi(self, doi: str) -> dict[str, str]:
         try:
             return self.client.fetch(doi).to_dict()
+        except AllMirrorsUnavailable as exc:
+            logger.warning("DOI search failed for %s: %s", doi, exc)
+            if isinstance(exc.__cause__, BlockedError):
+                return Paper.blocked(doi, str(exc)).to_dict()
+            return Paper.not_found(doi, str(exc)).to_dict()
+        except BlockedError as exc:
+            logger.warning("DOI search blocked for %s: %s", doi, exc)
+            return Paper.blocked(doi, str(exc)).to_dict()
         except SciHubError as exc:
             logger.warning("DOI search failed for %s: %s", doi, exc)
             return Paper.not_found(doi, str(exc)).to_dict()
@@ -38,7 +51,23 @@ class Service:
             return Paper.not_found(doi, f"unexpected error: {exc}").to_dict()
 
     def get_metadata(self, doi: str) -> dict[str, str]:
-        return self.search_by_doi(doi)
+        result = self.search_by_doi(doi)
+        if result["status"] == "success":
+            return result
+        try:
+            item = self.crossref.lookup_doi(doi)
+        except (requests.RequestException, RetryableError):
+            return result
+        if item is None:
+            return result
+        return Paper(
+            doi=item.doi or doi,
+            title=item.title,
+            author=item.author,
+            year=item.year,
+            status="metadata_only",
+            error=result["error"],
+        ).to_dict()
 
     def search_by_title(self, title: str) -> dict[str, str]:
         item = self.crossref.lookup_title(title)

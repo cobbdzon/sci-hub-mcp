@@ -1,4 +1,4 @@
-"""Sci-Hub HTTP client with mirror failover and PDF validation."""
+"""Sci-Hub HTTP client with mirror failover, anti-bot handling and PDF validation."""
 
 from __future__ import annotations
 
@@ -11,10 +11,12 @@ import requests
 import urllib3
 from bs4 import BeautifulSoup
 
+from . import altcha
 from .config import Settings
 from .errors import (
     AllMirrorsUnavailable,
-    CaptchaRequiredError,
+    AltchaError,
+    BlockedError,
     DownloadError,
     NotFoundError,
     PdfValidationError,
@@ -23,8 +25,14 @@ from .errors import (
 from .mirrors import MirrorManager
 from .models import Paper
 from .rate_limit import RateLimiter, retry_with_backoff
+from .scinet import parse_article
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+_DDOS_GUARD_MARKERS = (
+    "/.well-known/ddos-guard/",
+    "<title>ddos-guard</title>",
+)
 
 
 class SciHubClient:
@@ -55,6 +63,11 @@ class SciHubClient:
         self._session.headers.update({"User-Agent": settings.user_agent})
 
     def fetch(self, identifier: str) -> Paper:
+        identifier = identifier.strip()
+        scinet_paper = self._fetch_scinet(identifier)
+        if scinet_paper is not None:
+            return scinet_paper
+
         tried: set[str] = set()
         last_error: Exception | None = None
         try:
@@ -62,8 +75,14 @@ class SciHubClient:
                 mirror = self._manager.next(exclude=tried)
                 tried.add(mirror)
                 try:
-                    return self._fetch_with_retries(mirror, identifier)
-                except (NotFoundError, CaptchaRequiredError, PdfValidationError) as exc:
+                    paper = self._fetch_with_retries(mirror, identifier)
+                except BlockedError as exc:
+                    last_error = exc
+                    self._manager.mark_failure(
+                        mirror,
+                        retry_after=self._settings.blocked_cooldown,
+                    )
+                except (NotFoundError, PdfValidationError) as exc:
                     last_error = exc
                     self._manager.mark_failure(mirror)
                 except (RetryableError, requests.RequestException) as exc:
@@ -71,6 +90,9 @@ class SciHubClient:
                     self._manager.mark_failure(
                         mirror, retry_after=getattr(exc, "retry_after", None)
                     )
+                else:
+                    self._manager.mark_success(mirror)
+                    return paper
         except AllMirrorsUnavailable:
             if last_error is None:
                 raise
@@ -93,11 +115,40 @@ class SciHubClient:
                 response = self._download_request(candidate)
             except requests.RequestException:
                 continue
-            if response.status_code != 200 or not self._looks_like_pdf(response):
+            if response.status_code not in (200, 206):
+                continue
+            if not self._looks_like_pdf(response):
                 continue
             path.write_bytes(response.content)
             return path
         raise DownloadError(f"could not download {pdf_url} to {path}")
+
+    def _fetch_scinet(self, identifier: str) -> Paper | None:
+        if not self._settings.scinet_enabled:
+            return None
+        url = f"{self._settings.scinet_base}/{identifier.lstrip('/')}"
+        try:
+            self._limiter.acquire()
+            response = self._session.get(
+                url,
+                timeout=self._settings.timeout,
+                verify=self._settings.verify_tls,
+            )
+            if response.status_code != 200:
+                return None
+            article = parse_article(response.content, response.url or url)
+            if article is None:
+                return None
+            if not self._validate_pdf(article.pdf_url):
+                return None
+        except requests.RequestException:
+            return None
+        return Paper(
+            doi=identifier,
+            title=article.title,
+            pdf_url=article.pdf_url,
+            status="success",
+        )
 
     def _fetch_with_retries(self, mirror: str, identifier: str) -> Paper:
         return retry_with_backoff(
@@ -111,26 +162,20 @@ class SciHubClient:
     def _fetch_once(self, mirror: str, identifier: str) -> Paper:
         url = f"{mirror}/{identifier.strip().lstrip('/')}"
         response = self._request(mirror, url)
+        self._raise_if_blocked(mirror, response)
         self._classify(response, mirror, identifier)
+        response = self._unlock(mirror, url, response)
 
         if self._looks_like_pdf(response):
             return Paper(doi=identifier, pdf_url=url, status="success")
 
         soup = BeautifulSoup(response.content, "html.parser")
-        if "captcha" in soup.get_text(" ", strip=True).lower():
-            raise CaptchaRequiredError(f"{mirror} served a captcha")
-
-        pdf_url = self._resolve_pdf_url(mirror, soup)
+        pdf_url = self._resolve_pdf_url(response.url or url, soup)
         if not pdf_url:
             raise NotFoundError(f"no pdf link on {mirror}")
 
-        pdf_response = self._request(mirror, pdf_url)
-        self._classify(pdf_response, mirror, identifier)
-        if not self._looks_like_pdf(pdf_response):
-            content_type = pdf_response.headers.get("Content-Type", "")
-            raise PdfValidationError(
-                f"{mirror} served {content_type or 'unknown content'}"
-            )
+        if not self._validate_pdf(pdf_url):
+            raise PdfValidationError(f"{mirror} served a non-PDF response")
 
         title, author, year = self._parse_metadata(soup)
         return Paper(
@@ -142,7 +187,69 @@ class SciHubClient:
             status="success",
         )
 
+    def _unlock(
+        self, mirror: str, url: str, response: requests.Response
+    ) -> requests.Response:
+        urls = altcha.parse_challenge_urls(response.text, response.url or url)
+        if urls is None:
+            return response
+        if not self._settings.solve_captcha:
+            raise BlockedError(
+                f"{mirror} requires an altcha challenge",
+                mirror=mirror,
+                kind="altcha",
+            )
+        challenge_url, solution_url = urls
+        challenge_response = self._raw_get(mirror, challenge_url)
+        try:
+            payload = challenge_response.json()
+            encoded = altcha.solve(payload, deadline=self._settings.captcha_deadline)
+        except (ValueError, AltchaError) as exc:
+            raise BlockedError(
+                f"{mirror} altcha failed: {exc}", mirror=mirror, kind="altcha"
+            ) from exc
+        submitted = self._raw_post(mirror, solution_url, json={"captcha": encoded})
+        try:
+            success = bool(submitted.json().get("success"))
+        except ValueError:
+            success = False
+        if submitted.status_code != 200 or not success:
+            raise BlockedError(
+                f"{mirror} rejected the altcha solution",
+                mirror=mirror,
+                kind="altcha",
+            )
+        return self._request(mirror, url)
+
     def _request(self, mirror: str, url: str) -> requests.Response:
+        self._acquire(mirror)
+        return self._session.get(
+            url,
+            timeout=self._settings.timeout,
+            verify=self._settings.verify_tls,
+            allow_redirects=True,
+        )
+
+    def _raw_get(self, mirror: str, url: str) -> requests.Response:
+        self._acquire(mirror)
+        return self._session.get(
+            url,
+            timeout=self._settings.timeout,
+            verify=self._settings.verify_tls,
+            allow_redirects=True,
+        )
+
+    def _raw_post(self, mirror: str, url: str, **kwargs: object) -> requests.Response:
+        self._acquire(mirror)
+        return self._session.post(
+            url,
+            timeout=self._settings.timeout,
+            verify=self._settings.verify_tls,
+            allow_redirects=False,
+            **kwargs,
+        )
+
+    def _acquire(self, mirror: str) -> None:
         limiter = self._mirror_limiters.get(mirror)
         if limiter is None:
             limiter = RateLimiter(
@@ -153,12 +260,6 @@ class SciHubClient:
             self._mirror_limiters[mirror] = limiter
         limiter.acquire()
         self._limiter.acquire()
-        return self._session.get(
-            url,
-            timeout=self._settings.timeout,
-            verify=self._settings.verify_tls,
-            allow_redirects=True,
-        )
 
     def _download_request(self, url: str) -> requests.Response:
         self._limiter.acquire()
@@ -169,6 +270,33 @@ class SciHubClient:
             allow_redirects=True,
         )
 
+    def _validate_pdf(self, pdf_url: str) -> bool:
+        self._limiter.acquire()
+        response = self._session.get(
+            pdf_url,
+            headers={"Range": "bytes=0-4"},
+            timeout=self._settings.timeout,
+            verify=self._settings.verify_tls,
+            allow_redirects=True,
+        )
+        return response.status_code in (200, 206) and response.content.startswith(b"%PDF")
+
+    @staticmethod
+    def _raise_if_blocked(mirror: str, response: requests.Response) -> None:
+        html = response.text.lower()
+        if any(marker in html for marker in _DDOS_GUARD_MARKERS):
+            raise BlockedError(
+                f"{mirror} is behind a DDoS-Guard JS challenge",
+                mirror=mirror,
+                kind="ddos-guard",
+            )
+        if response.status_code == 403:
+            raise BlockedError(
+                f"{mirror} returned HTTP 403",
+                mirror=mirror,
+                kind="http-403",
+            )
+
     @staticmethod
     def _classify(response: requests.Response, mirror: str, identifier: str) -> None:
         status = response.status_code
@@ -176,12 +304,15 @@ class SciHubClient:
             return
         if status == 429:
             raise RetryableError(
-                f"rate limited by {mirror}", retry_after=SciHubClient._retry_after(response)
+                f"rate limited by {mirror}",
+                retry_after=SciHubClient._retry_after(response),
             )
         if 500 <= status <= 599:
             raise RetryableError(f"{mirror} returned HTTP {status}")
         if status == 403:
-            raise CaptchaRequiredError(f"{mirror} returned HTTP 403")
+            raise BlockedError(
+                f"{mirror} returned HTTP 403", mirror=mirror, kind="http-403"
+            )
         if status in (404, 410):
             raise NotFoundError(f"{mirror} has no record for {identifier}")
         raise NotFoundError(f"{mirror} returned HTTP {status}")
@@ -203,28 +334,37 @@ class SciHubClient:
         return "application/pdf" in content_type or response.content.startswith(b"%PDF")
 
     @staticmethod
-    def _resolve_pdf_url(mirror: str, soup: BeautifulSoup) -> str | None:
+    def _resolve_pdf_url(base_url: str, soup: BeautifulSoup) -> str | None:
         candidate: str | None = None
-        iframe = soup.find("iframe")
-        if iframe is not None:
-            candidate = iframe.get("src")
+        meta = soup.find("meta", attrs={"name": "citation_pdf_url"})
+        if meta is not None:
+            candidate = meta.get("content")
+        if not candidate:
+            obj = soup.find("object")
+            if obj is not None:
+                candidate = obj.get("data")
         if not candidate:
             embed = soup.find("embed")
             if embed is not None:
                 candidate = embed.get("src")
         if not candidate:
+            iframe = soup.find("iframe")
+            if iframe is not None:
+                candidate = iframe.get("src")
+        if not candidate:
             for anchor in soup.find_all("a"):
                 href = anchor.get("href", "")
-                if ".pdf" in href:
+                if "/download/" in href or ".pdf" in href.lower():
                     candidate = href
                     break
         if not candidate:
             return None
+        candidate = candidate.split("#", 1)[0]
         if candidate.startswith("//"):
             return "https:" + candidate
         if candidate.startswith(("http://", "https://")):
             return candidate
-        return urljoin(f"{mirror}/", candidate)
+        return urljoin(base_url, candidate)
 
     @staticmethod
     def _parse_metadata(soup: BeautifulSoup) -> tuple[str, str, str]:

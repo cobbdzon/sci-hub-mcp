@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from urllib.parse import quote
 
 import requests
 
@@ -33,6 +34,22 @@ class CrossrefClient:
         self._limiter = limiter or RateLimiter(settings.rate_interval)
         self._session = session or requests.Session()
         self._session.headers.update({"User-Agent": settings.user_agent})
+
+    def lookup_doi(self, doi: str) -> CrossrefItem | None:
+        self._limiter.acquire()
+        params: dict[str, object] = {}
+        if self._settings.crossref_mailto:
+            params["mailto"] = self._settings.crossref_mailto
+        response = self._session.get(
+            f"{CROSSREF_API}/{quote(doi.strip(), safe='/')}",
+            params=params,
+            timeout=self._settings.crossref_timeout,
+        )
+        if response.status_code == 404:
+            return None
+        if response.status_code != 200:
+            raise RetryableError(f"crossref returned HTTP {response.status_code}")
+        return self._parse_item(response.json().get("message", {}))
 
     def lookup_title(self, title: str) -> CrossrefItem | None:
         items = self._get(

@@ -12,7 +12,7 @@ class Paper:
     author: str = ""
     year: str = ""
     pdf_url: str = ""
-    status: str = "success"  # "success" | "metadata_only" | "not_found"
+    status: str = "success"  # "success" | "metadata_only" | "not_found" | "blocked"
     error: str = ""
 
     def to_dict(self) -> dict[str, str]:
@@ -31,3 +31,7 @@ class Paper:
         cls, identifier: str, error: str = "", *, doi: bool = True
     ) -> Paper:
         return cls(doi=identifier if doi else "", status="not_found", error=error)
+
+    @classmethod
+    def blocked(cls, identifier: str, error: str = "") -> Paper:
+        return cls(doi=identifier, status="blocked", error=error)

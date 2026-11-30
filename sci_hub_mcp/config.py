@@ -7,11 +7,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 DEFAULT_MIRRORS = (
-    "https://sci-hub.su",
-    "https://sci-hub.st",
-    "https://sci-hub.red",
-    "https://sci-hub.box",
     "https://sci-hub.ru",
+    "https://sci-hub.red",
+    "https://sci-hub.st",
+    "https://sci-hub.su",
+    "https://sci-hub.box",
 )
 
 DEFAULT_USER_AGENT = (
@@ -33,6 +33,11 @@ class Settings:
     rate_interval: float = 1.0
     per_mirror_interval: float = 2.0
     mirror_cooldown: float = 300.0
+    blocked_cooldown: float = 3600.0
+    solve_captcha: bool = True
+    captcha_deadline: float = 10.0
+    scinet_enabled: bool = True
+    scinet_base: str = "https://sci-net.xyz"
     verify_tls: bool = False
     crossref_timeout: float = 20.0
     crossref_mailto: str = ""
@@ -51,6 +56,16 @@ class Settings:
             rate_interval=_env_float("SCI_HUB_RATE_INTERVAL", 1.0, source),
             per_mirror_interval=_env_float("SCI_HUB_PER_MIRROR_INTERVAL", 2.0, source),
             mirror_cooldown=_env_float("SCI_HUB_MIRROR_COOLDOWN", 300.0, source),
+            blocked_cooldown=_env_float("SCI_HUB_BLOCKED_COOLDOWN", 3600.0, source),
+            solve_captcha=_env_bool("SCI_HUB_SOLVE_CAPTCHA", True, source),
+            captcha_deadline=_env_float("SCI_HUB_CAPTCHA_DEADLINE", 10.0, source),
+            scinet_enabled=_env_bool("SCI_HUB_SCINET_ENABLED", True, source),
+            scinet_base=(
+                source.get("SCI_HUB_SCINET_BASE", "https://sci-net.xyz")
+                .strip()
+                .rstrip("/")
+                or "https://sci-net.xyz"
+            ),
             verify_tls=_env_bool("SCI_HUB_VERIFY_TLS", False, source),
             crossref_timeout=_env_float("SCI_HUB_CROSSREF_TIMEOUT", 20.0, source),
             crossref_mailto=source.get("SCI_HUB_CROSSREF_MAILTO", ""),

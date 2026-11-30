@@ -26,10 +26,6 @@ class AltchaError(BlockedError):
     """The Altcha challenge could not be parsed or solved."""
 
 
-class CaptchaRequiredError(SciHubError):
-    """Permanent for the mirror: it served a CAPTCHA / 403."""
-
-
 class PdfValidationError(SciHubError):
     """Permanent for the mirror: response body is not a PDF."""
 
