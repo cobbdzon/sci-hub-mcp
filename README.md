@@ -51,7 +51,7 @@ The server speaks MCP over stdio. Add it to your MCP client configuration:
 | `search_scihub_by_doi(doi)` | Find a paper by DOI and return its metadata and PDF URL. |
 | `search_scihub_by_title(title)` | Resolve a title through CrossRef, then look up the paper by DOI. |
 | `search_scihub_by_keyword(keyword, num_results=10)` | Search CrossRef and return metadata-first results. |
-| `download_scihub_pdf(pdf_url, output_path)` | Download a PDF, retrying the same paper path on other mirrors. |
+| `download_scihub_pdf(pdf_url, output_path)` | Download a PDF. Accepts a DOI, a `https://doi.org/...` URL, a Sci-Hub article URL, or a direct PDF URL. |
 | `get_paper_metadata(doi)` | Return the same metadata shape as the DOI search. |
 
 Every paper dictionary contains `doi`, `title`, `author`, `year`, `pdf_url`,
@@ -66,6 +66,38 @@ Every paper dictionary contains `doi`, `title`, `author`, `year`, `pdf_url`,
 Keyword search returns CrossRef metadata for every result and fetches PDFs only
 for the first `SCI_HUB_KEYWORD_PDF_LIMIT` results, so a broad query cannot
 hammer the mirrors.
+
+## Download inputs
+
+`download_scihub_pdf` accepts any of:
+
+- a DOI: `10.1016/j.retrec.2020.100839`
+- a DOI URL: `https://doi.org/10.1016/j.retrec.2020.100839`
+- a Sci-Hub article URL: `https://sci-hub.st/10.1016/j.retrec.2020.100839`
+- a direct PDF URL: `https://sci-hub.red/storage/.../paper.pdf`
+
+A DOI is resolved through the same Sci-Net and mirror path as
+`search_scihub_by_doi`. A direct PDF URL is tried as given, then the same path is
+tried on the other mirrors. `sci-hub.st` paths work this way even though `.st`
+itself returns a DDoS-Guard 403 to this client.
+
+On success the tool returns:
+
+```json
+{"ok": true, "path": "/tmp/paper.pdf", "pdf_url": "...",
+ "mirror": "sci-hub.red", "input": "10.1016/..."}
+```
+
+On failure it returns a stage and, for download failures, every URL tried:
+
+```json
+{"ok": false, "stage": "resolve", "status": "not_found",
+ "error": "...", "input": "..."}
+{"ok": false, "stage": "download", "error": "...",
+ "attempts": [{"url": "...", "status": 403}]}
+```
+
+`stage` is one of `input`, `resolve`, `download`, `write`, or `unexpected`.
 
 ## Sources
 
