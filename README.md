@@ -62,10 +62,28 @@ Every paper dictionary contains `doi`, `title`, `author`, `year`, `pdf_url`,
 - `success` — a PDF link was found and validated;
 - `metadata_only` — CrossRef metadata only; no PDF was fetched or available;
 - `not_found` — no DOI or no working mirror could be found.
+- `blocked` — Sci-Hub is behind an anti-bot gate (DDoS-Guard or Altcha) and no
+  usable mirror was found; `error` names the host and the gate.
 
 Keyword search returns CrossRef metadata for every result and fetches PDFs only
 for the first `SCI_HUB_KEYWORD_PDF_LIMIT` results, so a broad query cannot
 hammer the mirrors.
+
+## Sources
+
+A DOI is looked up in this order:
+
+1. `https://sci-net.xyz/<doi>` — open HTML, open PDF storage. Newer papers are
+   often redirected here by Sci-Hub. A DOI sci-net does not have returns the
+   sci-net homepage, which is treated as a miss and skipped.
+2. The mirrors in `SCI_HUB_MIRRORS`.
+
+`sci-hub.ru` and `sci-hub.red` serve an Altcha SHA-256 proof-of-work page. The
+server solves it automatically when `SCI_HUB_SOLVE_CAPTCHA` is true.
+`sci-hub.st`, `sci-hub.su` and `sci-hub.box` are behind a DDoS-Guard JavaScript
+challenge that this client does not execute. They are reported as `blocked` and
+parked for `SCI_HUB_BLOCKED_COOLDOWN` seconds instead of being retried on every
+search.
 
 ## Mirrors and rate limiting
 
@@ -78,7 +96,7 @@ mirror immediately.
 
 | Environment variable | Default | Meaning |
 | --- | --- | --- |
-| `SCI_HUB_MIRRORS` | `https://sci-hub.su,https://sci-hub.st,https://sci-hub.red,https://sci-hub.box,https://sci-hub.ru` | Ordered mirror list; a bare host gets `https://` added. |
+| `SCI_HUB_MIRRORS` | `https://sci-hub.ru,https://sci-hub.red,https://sci-hub.st,https://sci-hub.su,https://sci-hub.box` | Ordered mirror list; a bare host gets `https://` added. |
 | `SCI_HUB_TIMEOUT` | `30.0` | Per-request timeout in seconds. |
 | `SCI_HUB_MAX_RETRIES` | `2` | Retries per mirror for transient errors. |
 | `SCI_HUB_BACKOFF_BASE` | `1.0` | Exponential backoff base in seconds. |
@@ -86,6 +104,11 @@ mirror immediately.
 | `SCI_HUB_RATE_INTERVAL` | `1.0` | Minimum seconds between any two outbound requests. |
 | `SCI_HUB_PER_MIRROR_INTERVAL` | `2.0` | Minimum seconds between requests to the same mirror. |
 | `SCI_HUB_MIRROR_COOLDOWN` | `300.0` | Seconds a failed mirror is skipped. |
+| `SCI_HUB_BLOCKED_COOLDOWN` | `3600.0` | Seconds a blocked mirror is skipped. |
+| `SCI_HUB_SOLVE_CAPTCHA` | `true` | Solve Altcha proof-of-work challenges. |
+| `SCI_HUB_CAPTCHA_DEADLINE` | `10.0` | Maximum seconds spent solving one Altcha challenge. |
+| `SCI_HUB_SCINET_ENABLED` | `true` | Try `sci-net.xyz` before the mirrors. |
+| `SCI_HUB_SCINET_BASE` | `https://sci-net.xyz` | Sci-Net base URL. |
 | `SCI_HUB_VERIFY_TLS` | `false` | Set to `true` to verify mirror TLS certificates. |
 | `SCI_HUB_CROSSREF_TIMEOUT` | `20.0` | CrossRef request timeout in seconds. |
 | `SCI_HUB_CROSSREF_MAILTO` | empty | Contact address for the CrossRef polite pool. |
@@ -121,11 +144,13 @@ sci_hub_mcp/
 ├── __main__.py      # python -m sci_hub_mcp entrypoint
 ├── config.py        # environment-driven settings
 ├── errors.py        # exception hierarchy
+├── altcha.py        # Altcha proof-of-work parsing and solving
 ├── rate_limit.py    # throttling and exponential backoff
 ├── mirrors.py       # mirror rotation, health and cooldown
 ├── models.py        # stable Paper result shape
 ├── crossref.py      # DOI and title lookups
 ├── client.py        # Sci-Hub fetching and PDF download
+├── scinet.py        # Sci-Net article parsing
 ├── service.py       # high-level operations for the tools
 └── server.py        # FastMCP tool definitions
 tests/               # offline unit tests with fake HTTP and clock
