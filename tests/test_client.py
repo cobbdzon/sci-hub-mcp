@@ -320,3 +320,54 @@ def test_download_accepts_partial_content(tmp_path):
     client, _, _, _ = make_client(routes)
     result = client.download(PDF_ROUTE, tmp_path / "out.pdf")
     assert result.read_bytes() == PDF_BODY
+
+
+def test_download_result_reports_url_and_mirror(tmp_path):
+    routes = {f"{MIRROR_A}/storage/x.pdf": FakeResponse(content=PDF_BODY)}
+    client, _, _, _ = make_client(routes)
+    result = client.download_result(
+        f"{MIRROR_A}/storage/x.pdf", tmp_path / "out.pdf"
+    )
+    assert result.path.read_bytes() == PDF_BODY
+    assert result.url == f"{MIRROR_A}/storage/x.pdf"
+    assert result.mirror == "a.test"
+
+
+def test_download_result_falls_back_to_download_path(tmp_path):
+    routes = {
+        f"{MIRROR_A}/storage/x.pdf": FakeResponse(
+            status_code=403, content=DDOS_GUARD_HTML
+        ),
+        f"{MIRROR_A}/download/x.pdf": FakeResponse(content=PDF_BODY),
+    }
+    client, _, _, _ = make_client(routes, mirrors=(MIRROR_A,))
+    result = client.download_result(
+        f"{MIRROR_A}/storage/x.pdf", tmp_path / "out.pdf"
+    )
+    assert result.url == f"{MIRROR_A}/download/x.pdf"
+
+
+def test_download_result_reports_attempts(tmp_path):
+    routes = {
+        f"{MIRROR_A}/x.pdf": FakeResponse(
+            status_code=403, content=DDOS_GUARD_HTML
+        ),
+        f"{MIRROR_B}/x.pdf": FakeResponse(status_code=404),
+        f"{MIRROR_C}/x.pdf": FakeResponse(status_code=404),
+    }
+    client, _, _, _ = make_client(routes)
+    with pytest.raises(DownloadError) as info:
+        client.download_result(f"{MIRROR_A}/x.pdf", tmp_path / "out.pdf")
+    assert info.value.stage == "download"
+    assert info.value.attempts[0]["status"] == 403
+    assert any(attempt.get("status") == 404 for attempt in info.value.attempts)
+
+
+def test_download_result_reports_write_failure(tmp_path):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x")
+    routes = {f"{MIRROR_A}/x.pdf": FakeResponse(content=PDF_BODY)}
+    client, _, _, _ = make_client(routes, mirrors=(MIRROR_A,))
+    with pytest.raises(DownloadError) as info:
+        client.download_result(f"{MIRROR_A}/x.pdf", blocker / "out.pdf")
+    assert info.value.stage == "write"
