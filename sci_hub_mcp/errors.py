@@ -9,6 +9,23 @@ class NotFoundError(SciHubError):
     """Permanent for the mirror that produced it: no PDF link or 404."""
 
 
+class BlockedError(SciHubError):
+    """The mirror is behind an anti-bot gate or refused the request.
+
+    mirror: base URL of the mirror that blocked us.
+    kind: "ddos-guard" | "altcha" | "http-403".
+    """
+
+    def __init__(self, message: str, *, mirror: str = "", kind: str = "") -> None:
+        super().__init__(message)
+        self.mirror = mirror
+        self.kind = kind
+
+
+class AltchaError(BlockedError):
+    """The Altcha challenge could not be parsed or solved."""
+
+
 class CaptchaRequiredError(SciHubError):
     """Permanent for the mirror: it served a CAPTCHA / 403."""
 
