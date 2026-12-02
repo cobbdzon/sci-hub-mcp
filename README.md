@@ -1,5 +1,7 @@
 # Sci-Hub MCP Server
 
+Originally a fork of [Sci-Hub MCP Server](https://github.com/JackKuo666/Sci-Hub-MCP-Server)
+
 An MCP server that lets AI assistants search academic papers by DOI, title or
 keyword, retrieve metadata and download PDFs through Sci-Hub. It tries several
 Sci-Hub mirrors in order, throttles requests and backs off automatically when a
